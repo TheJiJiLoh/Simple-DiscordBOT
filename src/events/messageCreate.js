@@ -1,10 +1,12 @@
 const { Events } = require('discord.js');
 const customCommands = require('../utils/customCommands');
 const pingMonitor = require('../utils/pingMonitor');
+const stats = require('../utils/stats');
 const { buildHelpEmbed, isAdminUser } = require('../utils/help');
 const { buildCustomCommandEmbeds } = require('../utils/customCommandList');
 
 const PREFIX = '!';
+const BUILTIN_TEXT_COMMANDS = new Set(['help', 'ping', 'stop', 'commsg', 'commsglist', 'rmcommsg']);
 
 module.exports = {
     name: Events.MessageCreate,
@@ -17,6 +19,18 @@ module.exports = {
 
         const [rawName, ...args] = input.split(/\s+/);
         const commandName = rawName.toLowerCase();
+
+        const isBuiltin = BUILTIN_TEXT_COMMANDS.has(commandName);
+        const isCustom = !isBuiltin && customCommands.has(commandName);
+        if (isBuiltin || isCustom) {
+            stats.recordCommand({
+                name: commandName,
+                type: 'text',
+                guildId: message.guildId ?? null,
+                userId: message.author.id,
+                custom: isCustom,
+            });
+        }
 
         try {
             switch (commandName) {
@@ -115,6 +129,11 @@ module.exports = {
             }
         } catch (error) {
             console.error('處理文字指令時發生錯誤:', error);
+            stats.recordError({
+                source: 'text',
+                name: commandName,
+                guildId: message.guildId ?? null,
+            });
             await message.reply('❌ 執行指令時發生內部錯誤！').catch(() => null);
         }
     },

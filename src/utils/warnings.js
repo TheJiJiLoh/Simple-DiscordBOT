@@ -1,4 +1,5 @@
 const store = require('./store');
+const { notifyChange } = require('./notifier');
 
 let data = store.readJson('warnings', {});
 if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -46,6 +47,7 @@ function add(guildId, userId, { moderatorId, reason }) {
 
     data[entryKey] = [...entries, warning];
     store.writeJson('warnings', data);
+    notifyChange('warnings');
     return warning;
 }
 
@@ -60,6 +62,7 @@ function remove(guildId, userId, warningId) {
     else data[entryKey] = next;
 
     store.writeJson('warnings', data);
+    notifyChange('warnings');
     return true;
 }
 
@@ -68,7 +71,25 @@ function clear(guildId, userId) {
     if (!data[entryKey]) return false;
     delete data[entryKey];
     store.writeJson('warnings', data);
+    notifyChange('warnings');
     return true;
 }
 
-module.exports = { list, listGuild, add, remove, clear };
+/**
+ * 列出所有伺服器的警告紀錄（供網頁後台使用）。
+ * 回傳 [{ guildId, userId, entries }]
+ */
+function listAll() {
+    return Object.entries(data)
+        .filter(([, entries]) => Array.isArray(entries) && entries.length > 0)
+        .map(([entryKey, entries]) => {
+            const separator = entryKey.indexOf(':');
+            return {
+                guildId: entryKey.slice(0, separator),
+                userId: entryKey.slice(separator + 1),
+                entries,
+            };
+        });
+}
+
+module.exports = { list, listGuild, listAll, add, remove, clear };

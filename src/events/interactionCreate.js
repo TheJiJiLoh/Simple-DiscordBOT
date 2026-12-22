@@ -1,5 +1,6 @@
 const { Events, MessageFlags } = require('discord.js');
 const { parseCustomId, peek, consume } = require('../utils/confirm');
+const stats = require('../utils/stats');
 
 module.exports = {
     name: Events.InteractionCreate,
@@ -135,10 +136,22 @@ module.exports = {
             return;
         }
 
+        stats.recordCommand({
+            name: interaction.commandName,
+            type: 'slash',
+            guildId: interaction.guildId ?? null,
+            userId: interaction.user?.id ?? null,
+        });
+
         try {
             await command.execute(interaction);
         } catch (error) {
             console.error(`執行 /${interaction.commandName} 時發生錯誤:`, error);
+            stats.recordError({
+                source: 'slash',
+                name: interaction.commandName,
+                guildId: interaction.guildId ?? null,
+            });
 
             const payload = {
                 content: '❌ 執行指令時發生內部錯誤！',

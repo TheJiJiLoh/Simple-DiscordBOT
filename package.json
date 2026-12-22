@@ -7,6 +7,10 @@
     "start": "node index.js",
     "dev": "node --watch index.js",
     "deploy": "node deploy-commands.js",
+    "build": "npm --prefix dashboard install && npm --prefix dashboard run build",
+    "dashboard:install": "npm --prefix dashboard install",
+    "dashboard:build": "npm --prefix dashboard run build",
+    "dashboard:dev": "npm --prefix dashboard run dev",
     "test": "node -e \"const { loadCommands } = require('./src/commands'); const commands = loadCommands(); console.log('Loaded', commands.size, 'commands:', [...commands.keys()].join(', '));\""
   },
   "keywords": [

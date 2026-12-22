@@ -10,6 +10,7 @@
 - **實用工具**：投票、定時提醒、伺服器資訊、使用者資訊。
 - **管理工具**：清除訊息、警告系統、禁言、踢出、封鎖／解除封鎖。
 - **管理紀錄**：設定 `MOD_LOG_CHANNEL_ID` 後，管理操作會自動記錄到指定頻道。
+- **網頁儀表板**：內建需密碼登入的管理後台，可查看使用統計、管理機器人狀態／指令／伺服器／警告／提醒，支援即時更新（SSE）、英文、繁體中文、簡體中文與深色模式。
 - **健康檢查端點**：內建 Express 伺服器，方便部署到 Render 等平台。
 - **模組化架構**：指令、事件、工具各自分離，易於維護與擴充。
 
@@ -17,12 +18,16 @@
 
 ```text
 .
-├── index.js                 # 程式入口：Express 健康檢查 + Discord Client
+├── index.js                 # 程式入口：Express 伺服器 + Discord Client
 ├── deploy-commands.js       # 註冊斜線指令
-├── data/                    # 持久化資料（自訂指令、警告、提醒）
+├── data/                    # 持久化資料（自訂指令、警告、提醒、統計、設定）
 │   ├── customCommands.json
 │   ├── warnings.json
-│   └── reminders.json
+│   ├── reminders.json
+│   ├── stats.json           # 指令使用統計
+│   └── settings.json        # 機器人狀態與活動設定
+├── dashboard/               # Next.js 網頁儀表板（BoardUI）
+│   └── src/components/dashboard/
 ├── src/
 │   ├── commands/            # 每個檔案就是一個斜線指令
 │   │   ├── index.js         # 指令載入器
@@ -35,8 +40,12 @@
 │   │   ├── ready.js
 │   │   ├── interactionCreate.js
 │   │   └── messageCreate.js
+│   ├── web/
+│   │   └── dashboard.js     # 儀表板 API 與登入驗證
 │   └── utils/               # 共用工具
 │       ├── store.js         # JSON 讀寫與舊資料遷移
+│       ├── stats.js         # 使用統計
+│       ├── settings.js      # 狀態與活動設定
 │       ├── customCommands.js
 │       ├── warnings.js
 │       ├── reminders.js
@@ -74,6 +83,8 @@ Copy-Item .env.example .env
 | `GUILD_ID` | 建議 | 填入測試伺服器 ID，指令會立即生效；留空則註冊為全域指令（最多等 1 小時） |
 | `PORT` | ❌ | Web 伺服器埠號，預設 `3000` |
 | `MOD_LOG_CHANNEL_ID` | ❌ | 管理紀錄頻道 ID，設定後會記錄管理操作 |
+| `DASHBOARD_PASSWORD` | 建議 | 網頁儀表板登入密碼；未設定時儀表板會顯示設定提示 |
+| `DASHBOARD_SESSION_SECRET` | ❌ | 儀表板登入 Cookie 簽章密鑰；未設定時會由密碼推導 |
 
 ### 3. 設定 Discord 應用程式
 
@@ -105,6 +116,44 @@ npm run dev
 ```
 
 啟動後終端機會顯示 `Web server listening on port 3000` 與 `準備好了！已登入為 ...`。
+
+## 網頁儀表板
+
+儀表板原始碼位於 `dashboard/`（Next.js + BoardUI），建置後為靜態網站，由機器人的 Express 伺服器直接提供。
+
+### 建置與啟動
+
+```bash
+npm run dashboard:install
+npm run dashboard:build
+npm start
+```
+
+完成後開啟 <http://localhost:3000/>，輸入 `.env` 中的 `DASHBOARD_PASSWORD` 登入即可。
+
+- 第一次使用可執行 `npm run build`（會安裝並建置儀表板）。
+- 未建置儀表板時，根路徑只會顯示 `Discord Bot is running!`。
+- 開發儀表板時可先啟動機器人，再執行 `npm run dashboard:dev`，開啟 <http://localhost:3001/>（`/api/*` 會代理到 `http://localhost:3000`，可用 `BOT_API_ORIGIN` 覆寫）。
+
+### 功能
+
+| 頁面 | 內容 |
+| --- | --- |
+| 概覽 | 指令數、錯誤數、伺服器數、機器人狀態、近期指令與管理紀錄、熱門指令與伺服器 |
+| 使用分析 | 7／14／30／90 天趨勢、每小時活動、指令分類佔比、各指令與各伺服器用量 |
+| 機器人 | 帳號與運行資訊、狀態／活動類型／活動文字設定、指令列表與重新載入 |
+| 伺服器 | 機器人加入的伺服器資訊、成員數、頻道數、身分組數與使用量 |
+| 自訂指令 | 新增、編輯、刪除 `!` 自訂指令並查看使用次數 |
+| 管理記錄 | 管理操作紀錄（可依類型篩選）與警告清單，可移除單筆或清除成員警告 |
+| 提醒 | 查看待發送提醒並可取消 |
+| 系統資訊 | Node.js／平台資訊、記憶體用量、Discord 連線狀態、資料統計 |
+
+### 安全性
+
+- 登入採用 HMAC 簽章的 `HttpOnly`、`SameSite=Strict` Cookie（預設 7 天有效），密碼比對使用 timing-safe 比較。
+- 同一來源 10 分鐘內連續登入失敗 10 次會被暫時鎖定。
+- 狀態變更請求會檢查 `Origin`，且所有 API 回應皆為 `Cache-Control: no-store`。
+- 請務必設定高強度 `DASHBOARD_PASSWORD`；若服務暴露在公網，建議搭配 HTTPS 反向代理。
 
 ## 指令列表
 
@@ -168,7 +217,8 @@ npm run dev
 
 ## 資料保存
 
-- 自訂指令、警告與提醒分別保存在 `data/customCommands.json`、`data/warnings.json`、`data/reminders.json`。
+- 自訂指令、警告、提醒、統計與機器人設定分別保存在 `data/customCommands.json`、`data/warnings.json`、`data/reminders.json`、`data/stats.json`、`data/settings.json`。
+- 統計資料會保留最近 180 天，並在變更後約 1.5 秒內寫入磁碟。
 - 寫入採用「暫存檔 + 改名」方式，降低檔案損壞風險。
 - 舊版放在根目錄的 `customCommands.json` 會在啟動時自動遷移到 `data/`。
 - **Render 免費方案沒有持久化磁碟**，重新部署後 `data/` 會重置。若需要長期保存，請掛載 Persistent Disk，或把資料改存到外部資料庫。
@@ -178,10 +228,10 @@ npm run dev
 1. 將專案推送到 GitHub。
 2. 在 Render 建立 **Web Service**，連接此儲存庫。
 3. 設定：
-   - Build Command：`npm install`
+   - Build Command：`npm run build`
    - Start Command：`npm start`
    - Health Check Path：`/`
-4. 在 **Environment** 加入 `DISCORD_TOKEN`、`CLIENT_ID`、`GUILD_ID`（選填）、`MOD_LOG_CHANNEL_ID`（選填）。
+4. 在 **Environment** 加入 `DISCORD_TOKEN`、`CLIENT_ID`、`GUILD_ID`（選填）、`MOD_LOG_CHANNEL_ID`（選填）、`DASHBOARD_PASSWORD`（建議）、`DASHBOARD_SESSION_SECRET`（選填）。
 5. 部署完成後，在本機或 Render Shell 執行 `npm run deploy` 註冊指令。
 
 > 若使用免費方案，建議把 `GUILD_ID` 設為測試伺服器，指令更新才會立即生效。

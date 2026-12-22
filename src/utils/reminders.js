@@ -1,4 +1,5 @@
 const store = require('./store');
+const { notifyChange } = require('./notifier');
 
 let clientRef = null;
 let reminders = store.readJson('reminders', []);
@@ -13,6 +14,7 @@ const MAX_TIMEOUT = 2_147_483_647; // setTimeout 的上限（約 24.8 天）
 
 function persist() {
     store.writeJson('reminders', reminders);
+    notifyChange('reminders');
 }
 
 function schedule(reminder) {
@@ -97,4 +99,27 @@ function countForUser(userId) {
     return reminders.filter(item => item.userId === userId).length;
 }
 
-module.exports = { init, create, countForUser };
+/**
+ * 列出所有尚未到期的提醒（供網頁後台使用）。
+ */
+function list() {
+    return reminders.map(item => ({ ...item })).sort((a, b) => a.dueAt - b.dueAt);
+}
+
+/**
+ * 取消一筆尚未到期的提醒。
+ */
+function cancel(id) {
+    const reminderId = Number(id);
+    const index = reminders.findIndex(item => item.id === reminderId);
+    if (index === -1) return false;
+
+    const timer = timers.get(reminderId);
+    if (timer) clearTimeout(timer);
+    timers.delete(reminderId);
+    reminders.splice(index, 1);
+    persist();
+    return true;
+}
+
+module.exports = { init, create, countForUser, list, cancel };

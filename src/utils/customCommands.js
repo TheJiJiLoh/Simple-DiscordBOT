@@ -1,5 +1,6 @@
 const path = require('path');
 const store = require('./store');
+const { notifyChange } = require('./notifier');
 
 const LEGACY_FILE = path.join(__dirname, '..', '..', 'customCommands.json');
 store.migrateLegacyFile(LEGACY_FILE, 'customCommands');
@@ -55,6 +56,7 @@ function remove(name) {
 
 function save() {
     store.writeJson('customCommands', commands);
+    notifyChange('customCommands');
 }
 
 module.exports = { isValidName, getAll, get, has, set, remove };
