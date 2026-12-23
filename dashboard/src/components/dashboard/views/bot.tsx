@@ -4,10 +4,12 @@ import { useMemo, useState } from "react";
 import {
   RiBarChart2Line,
   RiCommandLine,
+  RiDeleteBinLine,
   RiErrorWarningLine,
   RiRefreshLine,
   RiSaveLine,
   RiServerLine,
+  RiTimeLine,
 } from "@remixicon/react";
 import { Avatar } from "@/components/base/avatar/avatar";
 import { Button } from "@/components/base/buttons/button";
@@ -20,7 +22,7 @@ import { Table, TableBody, TableCell, TableColumn, TableHeader, TableRow } from 
 import { toast } from "@/components/base/toast/toast";
 import { useI18n } from "@/i18n";
 import { ApiError, apiFetch } from "@/lib/api";
-import { useApi, useLiveBot } from "@/lib/hooks";
+import { useApi, useLiveBot, useNow } from "@/lib/hooks";
 import { formatBytes, formatDuration, initials } from "@/lib/format";
 import type { BotData, BotSummary, Presence } from "@/lib/types";
 import {
@@ -35,15 +37,55 @@ import {
 
 const STATUSES: Presence["status"][] = ["online", "idle", "dnd", "invisible"];
 const ACTIVITY_TYPES: Presence["activityType"][] = ["playing", "listening", "watching", "competing"];
+const MAX_EXPIRY_MS = 365 * 24 * 60 * 60 * 1000;
+const EXPIRY_PRESETS = [
+  { key: "bot.preset.30m", ms: 30 * 60_000 },
+  { key: "bot.preset.1h", ms: 60 * 60_000 },
+  { key: "bot.preset.6h", ms: 6 * 60 * 60_000 },
+  { key: "bot.preset.1d", ms: 24 * 60 * 60_000 },
+  { key: "bot.preset.7d", ms: 7 * 24 * 60 * 60_000 },
+] as const;
+
+/** Format an epoch timestamp as a local datetime-local input value. */
+function toDateTimeLocal(ms: number | null | undefined): string {
+  if (!ms || !Number.isFinite(ms)) return "";
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function fromDateTimeLocal(value: string): number | null {
+  if (!value) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Epoch timestamp for "from now + duration". */
+function expiresIn(durationMs: number): number {
+  return Date.now() + durationMs;
+}
+
+function validateExpiry(expiresAt: number | null): "past" | "too_far" | null {
+  if (expiresAt === null) return null;
+  const current = Date.now();
+  if (expiresAt <= current) return "past";
+  if (expiresAt > current + MAX_EXPIRY_MS) return "too_far";
+  return null;
+}
 
 export function BotView() {
   const { t, formatNumber, formatDate } = useI18n();
   const { data, error, loading, refresh, setData } = useApi<BotData>("/bot", { refreshInterval: 30_000 });
   const liveBot = useLiveBot();
+  const now = useNow(1000);
   // Unsaved edits layered over the last server snapshot; cleared on save or reset.
   const [patch, setPatch] = useState<Partial<Presence>>({});
   const [dirty, setDirty] = useState(false);
+  // Local override for the datetime input; null falls back to the server value.
+  const [expiryDraft, setExpiryDraft] = useState<string | null>(null);
   const [savingPresence, setSavingPresence] = useState(false);
+  const [clearingPresence, setClearingPresence] = useState(false);
   const [presenceError, setPresenceError] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const [query, setQuery] = useState("");
@@ -52,6 +94,11 @@ export function BotView() {
     setDirty(true);
     setPresenceError(null);
     setPatch((prev) => ({ ...prev, ...next }));
+  };
+
+  const applyExpiry = (ms: number | null) => {
+    setExpiryDraft(toDateTimeLocal(ms));
+    updateDraft({ expiresAt: ms });
   };
 
   const filteredCommands = useMemo(() => {
@@ -67,22 +114,58 @@ export function BotView() {
 
   const savePresence = async () => {
     if (!data || savingPresence) return;
+    const expiresAt = presence.expiresAt ?? null;
+    const expiryIssue = validateExpiry(expiresAt);
+    if (expiryIssue === "past") {
+      setPresenceError(t("bot.clearAtPast"));
+      return;
+    }
+    if (expiryIssue === "too_far") {
+      setPresenceError(t("bot.clearAtTooFar"));
+      return;
+    }
     setSavingPresence(true);
     setPresenceError(null);
     try {
       const result = await apiFetch<{ ok: true; presence: Presence; bot: BotSummary }>("/bot/presence", {
         method: "POST",
-        body: presence,
+        body: { ...presence, expiresAt },
       });
       setDirty(false);
       setPatch({});
+      setExpiryDraft(null);
       setData((prev) => (prev ? { ...prev, presence: result.presence, bot: result.bot } : prev));
       toast.success(t("bot.presenceSaved"));
     } catch (err) {
       setPresenceError(t("bot.presenceError"));
-      if (err instanceof ApiError && err.code === "bot_not_ready") setPresenceError(t("bot.presenceNotReady"));
+      if (err instanceof ApiError) {
+        if (err.code === "bot_not_ready") setPresenceError(t("bot.presenceNotReady"));
+        else if (err.code === "expires_at_in_past") setPresenceError(t("bot.clearAtPast"));
+        else if (err.code === "expires_at_too_far") setPresenceError(t("bot.clearAtTooFar"));
+      }
     } finally {
       setSavingPresence(false);
+    }
+  };
+
+  const clearPresenceNow = async () => {
+    if (clearingPresence) return;
+    setClearingPresence(true);
+    setPresenceError(null);
+    try {
+      const result = await apiFetch<{ ok: true; presence: Presence; bot: BotSummary }>("/bot/presence/clear", {
+        method: "POST",
+      });
+      setDirty(false);
+      setPatch({});
+      setExpiryDraft(null);
+      setData((prev) => (prev ? { ...prev, presence: result.presence, bot: result.bot } : prev));
+      toast.success(t("bot.presenceCleared"));
+    } catch (err) {
+      setPresenceError(t("bot.presenceError"));
+      if (err instanceof ApiError && err.code === "bot_not_ready") setPresenceError(t("bot.presenceNotReady"));
+    } finally {
+      setClearingPresence(false);
     }
   };
 
@@ -130,9 +213,7 @@ export function BotView() {
   const { commands } = data;
   const bot = liveBot ?? data.bot;
   const presence: Presence = { ...data.presence, ...patch };
-  const activityPreview = presence.activityText
-    ? `${t(`bot.activity.${presence.activityType}`)} ${presence.activityText}`
-    : "";
+  const expiryText = expiryDraft ?? toDateTimeLocal(data.presence.expiresAt);
 
   const profileItems: { label: string; value: string }[] = [
     { label: t("bot.id"), value: bot.user?.id ?? "—" },
@@ -204,7 +285,7 @@ export function BotView() {
 
         <Card className="flex min-w-0 flex-col gap-5 p-5 xl:col-span-3">
           <SectionHeader title={t("bot.presenceTitle")} subtitle={t("bot.presenceSubtitle")} />
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <Select
               label={t("bot.field.status")}
               selectedKey={presence.status}
@@ -225,39 +306,130 @@ export function BotView() {
                 </SelectItem>
               ))}
             </Select>
-            <Select
-              label={t("bot.field.activityType")}
-              selectedKey={presence.activityType}
-              onSelectionChange={(key) => {
-                if (key) updateDraft({ activityType: String(key) as Presence["activityType"] });
-              }}
-              className="w-full"
-            >
-              {ACTIVITY_TYPES.map((type) => (
-                <SelectItem key={type} id={type} textValue={t(`bot.activity.${type}`)}>
-                  {t(`bot.activity.${type}`)}
-                </SelectItem>
-              ))}
-            </Select>
+            <div className="min-w-0 sm:col-span-2">
+              <Input
+                label={t("bot.field.customStatus")}
+                placeholder={t("bot.customStatusPlaceholder")}
+                value={presence.customStatus}
+                maxLength={data.limits.customStatusMax}
+                hint={t("bot.customStatusHint")}
+                onChange={(value) => updateDraft({ customStatus: value })}
+                isDisabled={!bot.ready}
+              />
+            </div>
           </div>
-          <Input
-            label={t("bot.field.activityText")}
-            placeholder={t("bot.activityPlaceholder")}
-            value={presence.activityText}
-            maxLength={128}
-            hint={t("bot.activityHint")}
-            onChange={(value) => updateDraft({ activityText: value })}
-            isDisabled={!bot.ready}
-          />
+
+          <div className="flex flex-col gap-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <Select
+                label={t("bot.field.activityType")}
+                selectedKey={presence.activityType}
+                onSelectionChange={(key) => {
+                  if (key) updateDraft({ activityType: String(key) as Presence["activityType"] });
+                }}
+                className="w-full"
+              >
+                {ACTIVITY_TYPES.map((type) => (
+                  <SelectItem key={type} id={type} textValue={t(`bot.activity.${type}`)}>
+                    {t(`bot.activity.${type}`)}
+                  </SelectItem>
+                ))}
+              </Select>
+              <div className="min-w-0 sm:col-span-2">
+                <Input
+                  label={t("bot.field.activityText")}
+                  placeholder={t("bot.activityPlaceholder")}
+                  value={presence.activityText}
+                  maxLength={data.limits.activityTextMax}
+                  hint={t("bot.activityHint")}
+                  onChange={(value) => updateDraft({ activityText: value })}
+                  isDisabled={!bot.ready}
+                />
+              </div>
+            </div>
+            <p className="text-caption-1-regular text-text-tertiary">{t("bot.combinedHint")}</p>
+          </div>
+
+          <div className="flex flex-col gap-3">
+            <Input
+              label={t("bot.field.clearAt")}
+              type="datetime-local"
+              value={expiryText}
+              hint={t("bot.clearAtHint")}
+              onChange={(value) => {
+                setExpiryDraft(value);
+                updateDraft({ expiresAt: fromDateTimeLocal(value) });
+              }}
+              isDisabled={!bot.ready}
+            />
+            <div className="flex flex-wrap items-center gap-1.5">
+              {EXPIRY_PRESETS.map((preset) => (
+                <Button
+                  key={preset.key}
+                  variant="secondary"
+                  size="small"
+                  disabled={!bot.ready}
+                  onClick={() => applyExpiry(expiresIn(preset.ms))}
+                >
+                  +{t(preset.key)}
+                </Button>
+              ))}
+              <Button
+                variant="secondary"
+                size="small"
+                disabled={!bot.ready || presence.expiresAt === null}
+                onClick={() => applyExpiry(null)}
+              >
+                {t("bot.clearAtNever")}
+              </Button>
+            </div>
+          </div>
+
+          {presence.expiresAt ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-button-default bg-background-secondary-default px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <RiTimeLine className="size-4 shrink-0 text-foreground-icon-secondary" aria-hidden />
+                <div className="flex min-w-0 flex-col">
+                  <span className="text-caption-1-regular text-text-tertiary">{t("bot.clearAtCurrent")}</span>
+                  <span className="truncate text-body-2-medium text-text-primary tabular-nums">
+                    {formatDate(presence.expiresAt)} ·{" "}
+                    {presence.expiresAt > now
+                      ? t("bot.clearIn", { time: formatDuration(presence.expiresAt - now) })
+                      : t("bot.clearDue")}
+                  </span>
+                </div>
+              </div>
+              <Button
+                variant="secondary"
+                size="small"
+                leadingIcon={RiDeleteBinLine}
+                disabled={clearingPresence || !bot.ready}
+                onClick={clearPresenceNow}
+              >
+                {clearingPresence ? t("bot.clearing") : t("bot.clearNow")}
+              </Button>
+            </div>
+          ) : null}
 
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-button-default bg-background-secondary-default px-4 py-3">
             <div className="flex min-w-0 items-center gap-2.5">
               <StatusDot color={presence.status === "online" ? "green" : presence.status === "idle" ? "yellow" : "indigo"} />
               <div className="flex min-w-0 flex-col">
-                <span className="text-caption-1-regular text-text-tertiary">{t("bot.activityPreview")}</span>
+                <span className="text-caption-1-regular text-text-tertiary">{t("bot.customStatusPreview")}</span>
                 <span className="truncate text-body-medium text-text-primary">
-                  {activityPreview || t("overview.botCard.noActivity")}
+                  {t(`bot.status.${presence.status}`)}
+                  {" · "}
+                  {presence.activityText
+                    ? `${t(`bot.activity.${presence.activityType}`)} ${presence.activityText}`
+                    : presence.customStatus || t("bot.noCustomStatus")}
                 </span>
+                {presence.activityText ? (
+                  presence.customStatus ? (
+                    <span className="truncate text-body-2-regular text-text-secondary">{presence.customStatus}</span>
+                  ) : null
+                ) : (
+                  <span className="truncate text-body-2-regular text-text-secondary">{t("bot.noActivity")}</span>
+                )}
               </div>
             </div>
             <Button

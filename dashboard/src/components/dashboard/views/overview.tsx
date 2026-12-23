@@ -84,10 +84,10 @@ export function OverviewView({ onNavigate }: { onNavigate: (view: ViewKey) => vo
     delta ? { label: delta.label === "NEW" ? t("overview.new") : delta.label, color: delta.color } : null;
 
   const maxCommand = Math.max(1, ...topCommands.map((item) => item.periodCount ?? item.count));
-  const activityLabel =
-    presence.activityText
-      ? `${t(`bot.activity.${presence.activityType}`)} ${presence.activityText}`
-      : t("overview.botCard.noActivity");
+  const customStatusLabel = presence.customStatus || t("overview.botCard.noCustomStatus");
+  const activityLabel = presence.activityText
+    ? `${t(`bot.activity.${presence.activityType}`)} ${presence.activityText}`
+    : t("overview.botCard.noActivity");
 
   const quickActions: { view: ViewKey; labelKey: TranslationKey; icon: typeof RiRobot2Line; tone: "neutral" | "accent" | "success" | "warning" }[] = [
     { view: "bot", labelKey: "overview.quick.bot", icon: RiRobot2Line, tone: "accent" },
@@ -211,9 +211,15 @@ export function OverviewView({ onNavigate }: { onNavigate: (view: ViewKey) => vo
             </Chip>
           </div>
 
-          <div className="flex flex-col gap-2 rounded-2xl bg-background-secondary-default px-4 py-3">
-            <p className="text-caption-1-medium text-text-tertiary">{t("overview.botCard.activity")}</p>
-            <p className="truncate text-body-medium text-text-primary">{activityLabel}</p>
+          <div className="flex flex-col gap-2.5 rounded-2xl bg-background-secondary-default px-4 py-3">
+            <div className="flex flex-col gap-0.5">
+              <p className="text-caption-1-medium text-text-tertiary">{t("overview.botCard.customStatus")}</p>
+              <p className="truncate text-body-medium text-text-primary">{customStatusLabel}</p>
+            </div>
+            <div className="flex flex-col gap-0.5 border-t border-separator-border pt-2.5">
+              <p className="text-caption-1-medium text-text-tertiary">{t("overview.botCard.activity")}</p>
+              <p className="truncate text-body-medium text-text-primary">{activityLabel}</p>
+            </div>
           </div>
 
           <dl className="grid grid-cols-2 gap-3">

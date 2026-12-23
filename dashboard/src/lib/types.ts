@@ -26,8 +26,14 @@ export interface BotSummary {
 
 export interface Presence {
   status: "online" | "idle" | "dnd" | "invisible";
+  /** Discord custom status text shown under the bot's name. */
+  customStatus: string;
+  /** Regular Discord activity type (playing/listening/watching/competing). */
   activityType: "playing" | "listening" | "watching" | "competing";
+  /** Regular Discord activity text; empty means no activity. */
   activityText: string;
+  /** Epoch ms when the custom status and activity auto-clear; null means never. */
+  expiresAt: number | null;
 }
 
 export interface CommandUsage {
@@ -184,7 +190,7 @@ export interface BotData {
   bot: BotSummary;
   presence: Presence;
   commands: CommandListEntry[];
-  limits: { activityTextMax: number };
+  limits: { customStatusMax: number; activityTextMax: number };
 }
 
 export interface AuthState {

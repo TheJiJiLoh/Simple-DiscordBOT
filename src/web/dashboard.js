@@ -14,13 +14,11 @@ const COOKIE_NAME = 'botdash_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 10;
-const ACTIVITY_TYPES = settings.ACTIVITY_TYPE_IDS;
-
-const DEFAULT_PRESENCE = {
-    status: 'online',
-    activityType: 'listening',
-    activityText: '/help 查看指令',
-};
+const MAX_PRESENCE_EXPIRY_MS = 365 * 24 * 60 * 60 * 1000;
+const DEFAULT_PRESENCE = settings.DEFAULT_PRESENCE;
+const ACTIVITY_TYPE_BY_ID = Object.fromEntries(
+    Object.entries(settings.ACTIVITY_TYPE_IDS).map(([type, id]) => [id, type]),
+);
 
 /* -------------------------------------------------------------------------- */
 /*  Authentication helpers                                                    */
@@ -301,12 +299,22 @@ async function enrichModerationActions(client, actions) {
 function resolvePresence(client) {
     const saved = settings.getPresence();
     if (saved) return saved;
-    const activity = client.user?.presence?.activities?.find(item => item.type !== 4);
-    const typeByNumber = { 0: 'playing', 2: 'listening', 3: 'watching', 5: 'competing' };
+    const presence = client.user?.presence;
+    const activities = presence?.activities ?? [];
+    const customActivity = activities.find(item => item.type === 4);
+    const activity = activities.find(item => item.type !== 4);
+    // 一般活動的 state 是本專案用來承載自訂狀態文字的位置（Discord 會顯示在活動名稱下方）。
+    const customStatus = customActivity
+        ? (customActivity.state ?? '')
+        : (activity?.state ?? DEFAULT_PRESENCE.customStatus);
     return {
-        status: client.user?.presence?.status ?? DEFAULT_PRESENCE.status,
-        activityType: activity ? (typeByNumber[activity.type] ?? 'playing') : DEFAULT_PRESENCE.activityType,
+        status: presence?.status ?? DEFAULT_PRESENCE.status,
+        customStatus,
+        activityType: activity
+            ? (ACTIVITY_TYPE_BY_ID[activity.type] ?? DEFAULT_PRESENCE.activityType)
+            : DEFAULT_PRESENCE.activityType,
         activityText: activity?.name ?? DEFAULT_PRESENCE.activityText,
+        expiresAt: null,
     };
 }
 
@@ -660,7 +668,10 @@ function createDashboardRouter(client) {
             bot: botSummary(client),
             presence: resolvePresence(client),
             commands: commandList(client),
-            limits: { activityTextMax: 128 },
+            limits: {
+                customStatusMax: settings.CUSTOM_STATUS_MAX_LENGTH,
+                activityTextMax: settings.ACTIVITY_TEXT_MAX_LENGTH,
+            },
         });
     });
 
@@ -670,22 +681,49 @@ function createDashboardRouter(client) {
         }
 
         const status = req.body?.status;
+        const customStatus = typeof req.body?.customStatus === 'string' ? req.body.customStatus.trim() : '';
         const activityType = req.body?.activityType;
         const activityText = typeof req.body?.activityText === 'string' ? req.body.activityText.trim() : '';
+        const rawExpiresAt = req.body?.expiresAt;
 
         if (!settings.VALID_STATUSES.includes(status)) {
             return res.status(400).json({ error: 'invalid_status' });
         }
+        if (customStatus.length > settings.CUSTOM_STATUS_MAX_LENGTH) {
+            return res.status(400).json({ error: 'custom_status_too_long' });
+        }
         if (!settings.VALID_ACTIVITY_TYPES.includes(activityType)) {
             return res.status(400).json({ error: 'invalid_activity_type' });
         }
-        if (activityText.length > 128) {
+        if (activityText.length > settings.ACTIVITY_TEXT_MAX_LENGTH) {
             return res.status(400).json({ error: 'activity_text_too_long' });
         }
 
-        const presence = settings.setPresence({ status, activityType, activityText });
+        let expiresAt = null;
+        if (rawExpiresAt !== null && rawExpiresAt !== undefined && rawExpiresAt !== '') {
+            if (typeof rawExpiresAt !== 'number' || !Number.isFinite(rawExpiresAt)) {
+                return res.status(400).json({ error: 'invalid_expires_at' });
+            }
+            expiresAt = Math.round(rawExpiresAt);
+            if (expiresAt <= Date.now()) {
+                return res.status(400).json({ error: 'expires_at_in_past' });
+            }
+            if (expiresAt > Date.now() + MAX_PRESENCE_EXPIRY_MS) {
+                return res.status(400).json({ error: 'expires_at_too_far' });
+            }
+        }
+
+        const presence = settings.setPresence({ status, customStatus, activityType, activityText, expiresAt });
+        if (!presence) {
+            return res.status(400).json({ error: 'expires_at_in_past' });
+        }
         settings.applyPresence(client, presence);
         res.json({ ok: true, presence, bot: botSummary(client) });
+    });
+
+    router.post('/bot/presence/clear', (req, res) => {
+        settings.clearPresence();
+        res.json({ ok: true, presence: resolvePresence(client), bot: botSummary(client) });
     });
 
     router.post('/bot/reload-commands', (req, res) => {
